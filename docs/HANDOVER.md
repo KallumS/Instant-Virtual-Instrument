@@ -1,7 +1,7 @@
 # Starting a fresh session
 
 Paste the prompt below into a new Claude Code session on this repository
-(branch `claude/vst3-sample-instrument-qnemym`, or `main` once it is merged).
+(branch `main`).
 It is kept here so it survives the session that wrote it; update it at the
 end of each session.
 
