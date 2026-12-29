@@ -32,6 +32,9 @@ public:
     void allNotesOff (bool immediate) noexcept;
 
     // ---- any thread (UI) --------------------------------------------------
+    /** The next note on at this key plays exactly this layer, whatever its velocity or
+        the mod wheel say, and as a note of its own (never joining a legato line). */
+    void auditionNext (int key, int layer) noexcept { audition.store ((key << 8) | layer); }
     int getArticulation() const noexcept { return articulationAtomic.load(); }
     int getActiveVoiceCount() const noexcept { return activeVoicesAtomic.load(); }
     uint16_t getKeyLayerMask (int key) const noexcept { return keyLayerMask[(size_t) key].load (std::memory_order_relaxed); }
@@ -77,6 +80,7 @@ private:
     uint8_t rrLast[128][kMaxLayers] {};
     Rng rrRng { 0x5EEDull };
 
+    std::atomic<int> audition { -1 };         // key << 8 | layer, or -1
     std::atomic<int> articulationAtomic { 0 };
     std::atomic<int> activeVoicesAtomic { 0 };
     std::atomic<int> lastKeyswitch { -1 };

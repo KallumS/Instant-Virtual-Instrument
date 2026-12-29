@@ -44,7 +44,11 @@ and a stripe shows which round robin played. Click a cell to hear it.
 
 **Export SFZ…** writes the whole library out as WAV files with an SFZ map -
 velocity layers, round robins and keyswitches included - so it plays in any
-SFZ sampler too.
+SFZ sampler too. Held notes loop for as long as the key is down; sounds that die
+away by themselves (a pluck, a piano) are written in full. Exporting again makes a
+new, numbered folder beside the first, and a stopped export leaves nothing.
+What only the live instrument does: Legato (samples can't glide from note to
+note, so it is left out), Layer blend, the mod wheel, and stereo width.
 
 ## How to use it
 
@@ -80,7 +84,7 @@ levels over time, split into the tone that moves with pitch, the body
 resonance that doesn't, and each harmonic's own colour) plus the noise between
 them, then resynthesised live for each note. Measured on a synthetic string
 tone: the root key comes back within 0.5 dB of the source, every key is within
-4 cents, each layer is louder and brighter than the last, round robins are
+4 cents (all 73 keys of the default range, tested), each layer is louder and brighter than the last, round robins are
 clearly different but within 0.7 dB of each other, and 32 notes use about 30%
 of one CPU core. The reasons for the design are in `docs/decisions/`.
 

@@ -24,9 +24,10 @@ the window, do what Good Idea says and Noterator does.
 | `Source/Core/MultisampleExporter.*` | Export SFZ…: every zone to WAV, plus the SFZ map. |
 | `Source/Core/DemoSource.*` | The demo sound and the tests' sources. |
 | `Source/Plugin/PluginProcessor.*`, `Parameters.*` | The plugin: parameters, state (the sample embedded as FLAC), analysis and export off the audio thread, the message and Undo. |
+| `Source/Plugin/KeyboardBridge.h` | The on-screen keyboard and the audio thread, without a lock: clicks through a fixed queue, the host's notes back as atomics. |
 | `Source/Plugin/Theme.*` | The house colours and the look-and-feel. **Every colour comes from here.** |
 | `Source/Plugin/PluginEditor.*`, `Views.*` | The window: `IVIContent` (laid out for a width, wrapping) inside a viewport the editor scales for Text size. |
-| `Tests/CoreTests.cpp` | The engine, headless (91 checks). `IVI_RENDER_DEMO=x.wav` renders a demo phrase. |
+| `Tests/CoreTests.cpp` | The engine, headless (130 checks). `IVI_RENDER_DEMO=x.wav` renders a demo phrase. |
 | `Tests/PluginTests.cpp` | The real processor and editor: state, MIDI, and Apple's guidelines. Needs a display (`xvfb-run` on Linux). `IVI_SNAPSHOT=x.png` writes screenshots at 100% and 200%. |
 | `docs/decisions/` | Why things are the way they are, one file per decision. |
 | `docs/sessions/` | What happened in a session, written at the end of it. |
@@ -58,6 +59,14 @@ by its takes.
   in through `SynthEngine::setInstrument` (a pending slot); the old one is
   faded out, handed to a trash slot, and freed by `collectGarbage` on the
   message thread (the processor's timer). Tests must call `collectGarbage`.
+- **JUCE's `MidiKeyboardState` locks**, so it is the window's alone; the audio
+  thread only sees `KeyboardBridge`.
+- **A key that began as a note ends as one** (`keyDown`), whatever the
+  keyswitches have become since.
+- **A sample becomes the source only once analysed** (`candidate`): one that
+  can't be used never reaches the saved project.
+- **An export is built apart and renamed when whole**; a library already
+  there is never written to.
 - **Brightness changes timbre only**: the tilt's energy is normalised, so
   loudness comes from Dynamic range alone. (Before, ff clipped a single note.)
 - **The source is normalised to -18 dBFS**, so a four-note ff chord peaks

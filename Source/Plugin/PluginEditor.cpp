@@ -178,7 +178,7 @@ juce::ToggleButton& IVIContent::toggle (Group& g, const char* id, const juce::St
 IVIContent::IVIContent (IVIProcessor& p)
     : loadButton (str ("Load Sample…")), demoButton ("Load Demo Sound"), exportButton (str ("Export SFZ…")),
       undoButton ("Undo"), dismissButton ("Dismiss"), newTakesButton ("New Takes"),
-      waveform (p), spectrum (p), zoneMap (p), keyboard (p, p.keyboardState), processor (p)
+      waveform (p), spectrum (p), zoneMap (p), keyboard (p, p.keyboard.state), processor (p)
 {
     setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
 
@@ -442,6 +442,7 @@ void IVIContent::updateArticulationButtons()
 void IVIContent::tick()
 {
     updateArticulationButtons();
+    processor.keyboard.showPlayed();
     waveform.tick();
     zoneMap.repaint();
     keyboard.repaint();
@@ -449,7 +450,7 @@ void IVIContent::tick()
     if (processor.isExporting())
     {
         shownMessage = { str ("Exporting… ") + juce::String (juce::roundToInt (processor.getExportProgress() * 100.0f))
-                             + str ("%. Stop Export ends it; the samples written so far are kept."), false, false };
+                             + str ("%. Stop Export ends it and keeps nothing."), false, false };
         repaint (messageArea);
     }
     if (processor.isExporting() != wasExporting)
@@ -627,6 +628,8 @@ void IVIEditor::showExportMenu()
         if (choice == 0)
             return;
         const bool all = choice == 2;
+        if (! processor.canExport (all))
+            return;
         chooser = std::make_unique<juce::FileChooser> ("Choose a Folder for the Library",
                                                        juce::File::getSpecialLocation (juce::File::userDocumentsDirectory));
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,

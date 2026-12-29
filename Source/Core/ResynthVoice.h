@@ -50,6 +50,9 @@ public:
     Articulation getArticulation() const noexcept { return articulation; }
     const Instrument* getInstrument() const noexcept { return instrument; }
     double getFramePos() const noexcept  { return framePos; }
+    /** True when the note holds for as long as its key does, going round the source's loop. */
+    bool canLoop() const noexcept        { return loopEnabled; }
+    bool isLooping() const noexcept      { return inLoop; }
 
 private:
     /** Updates the oscillator/noise targets for the end of the next sub-block. Returns true when the voice has finished. */

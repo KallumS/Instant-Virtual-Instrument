@@ -255,21 +255,55 @@ static void testOtherSources()
     }
 }
 
+/** Cents from the expected pitch: the slope of the fundamental's phase over 0.8 s.
+    (The pitch detector itself misreads the highest keys by up to 8 cents.) */
+static double phaseCents (const juce::AudioBuffer<float>& a, double hz)
+{
+    const double tau = 6.283185307179586;
+    const int window = (int) (0.1 * kSr), hop = 240, start = (int) (0.3 * kSr);
+    std::vector<double> phase;
+    for (int s = start; s + window <= std::min (a.getNumSamples(), (int) (1.1 * kSr)); s += hop)
+    {
+        double re = 0, im = 0;
+        for (int i = 0; i < window; ++i)
+        {
+            const double w = 0.5 - 0.5 * std::cos (tau * i / window), p = tau * hz * (s + i) / kSr, v = a.getSample (0, s + i);
+            re += w * v * std::cos (p);
+            im -= w * v * std::sin (p);
+        }
+        double x = std::atan2 (im, re);
+        if (! phase.empty()) x = phase.back() + std::remainder (x - phase.back(), tau);
+        phase.push_back (x);
+    }
+    const double n = (double) phase.size();
+    double sx = 0, sy = 0, sxy = 0, sxx = 0;
+    for (size_t i = 0; i < phase.size(); ++i)
+    {
+        const double x = (double) i * hop / kSr;
+        sx += x; sy += phase[i]; sxy += x * phase[i]; sxx += x * x;
+    }
+    return 1200.0 * std::log2 (1.0 + (n * sxy - sx * sy) / (n * sxx - sx * sx) / tau / hz);
+}
+
 static void testPitchAcrossKeys (const Instrument& inst)
 {
     section ("mapping: every semitone in tune");
-    float worst = 0.0f;
-    for (int key = 33; key <= 93; key += 5)
     {
-        auto a = render (inst, key, 2, 0, Articulation::Sustain, 1.2f);
-        const auto est = PitchTracker::estimate (a.getReadPointer (0, (int) (0.3 * kSr)), (int) (0.8 * kSr), kSr);
-        const float err = centsError (est.f0, (float) midiToHz (key));
-        worst = std::max (worst, std::abs (err));
-        if (std::abs (err) > 10.0f)
-            info ("key " + juce::String (key) + " off by " + juce::String (err, 1) + " cents");
+        juce::AudioBuffer<float> sine (1, (int) (1.2 * kSr));
+        const double hz = midiToHz (100) * std::pow (2.0, 7.0 / 1200.0);
+        for (int i = 0; i < sine.getNumSamples(); ++i)
+            sine.setSample (0, i, (float) std::sin (6.283185307179586 * hz * i / kSr));
+        check (std::abs (phaseCents (sine, midiToHz (100)) - 7.0) < 0.05, "the measurement reads a sine 7 cents sharp as 7 cents");
     }
-    info ("worst pitch error " + juce::String (worst, 2) + " cents (includes vibrato + humanised detune)");
-    check (worst < 10.0f, "all keys within 10 cents");
+    double worst = 0.0;
+    int worstKey = 0;
+    for (int key = 36; key <= 108; ++key)
+    {
+        const double err = std::abs (phaseCents (render (inst, key, 2, 0, Articulation::Sustain, 1.2f), midiToHz (key)));
+        if (err > worst) { worst = err; worstKey = key; }
+    }
+    info ("worst pitch error " + juce::String (worst, 2) + " cents, at key " + juce::String (worstKey) + " (includes vibrato + humanised detune)");
+    check (worst < 4.0, "all 73 keys of the default range within 4 cents");
 }
 
 static void testFidelity (std::shared_ptr<SpectralModel> m, const juce::AudioBuffer<float>& source)
@@ -516,6 +550,70 @@ static void testEngine (std::shared_ptr<SpectralModel> m)
     check (engine.getKeyLayerMask (60) != 0, "new instrument takes over after swaps");
 }
 
+static void testStuckNotesAndAudition (std::shared_ptr<SpectralModel> m)
+{
+    section ("engine: keyswitches moved under a held key, and the library's cells");
+    juce::AudioBuffer<float> out (2, 512);
+    using M = juce::MidiMessage;
+    auto run = [&] (SynthEngine& e, std::initializer_list<M> events, int blocks)
+    {
+        for (int i = 0; i < blocks; ++i)
+        {
+            juce::MidiBuffer mb;
+            if (i == 0) for (auto& x : events) mb.addEvent (x, 0);
+            e.process (out, mb);
+        }
+    };
+    for (bool pedal : { false, true })
+    {
+        SynthEngine e;
+        e.prepare (kSr, 512);
+        e.setInstrument (build (m, 5, 4));
+        EngineSettings s;
+        e.setSettings (s);
+        run (e, { M::controllerEvent (1, 64, pedal ? 127 : 0), M::noteOn (1, 60, (juce::uint8) 100) }, 10);
+        s.keyswitchBase = 60;
+        e.setSettings (s);
+        run (e, { M::noteOff (1, 60) }, 10);
+        run (e, { M::controllerEvent (1, 64, 0) }, 200);
+        check (e.getActiveVoiceCount() == 0, juce::String ("a key let go after the keyswitches move onto it stops") + (pedal ? ", with the pedal" : ""));
+        run (e, { M::noteOn (1, 62, (juce::uint8) 100) }, 1);
+        run (e, { M::noteOff (1, 62) }, 1);
+        check (e.getArticulation() == 2 && e.getActiveVoiceCount() == 0, "the moved keyswitches still switch, silently");
+    }
+
+    for (int source : { 0, 1 })
+    {
+        SynthEngine e;
+        e.prepare (kSr, 512);
+        e.setInstrument (build (m, 5, 4));
+        EngineSettings s;
+        s.dynamicsSource = source;
+        e.setSettings (s);
+        run (e, { M::controllerEvent (1, 1, 0) }, 100);
+        bool right = true;
+        for (int layer = 0; layer < 5; ++layer)
+        {
+            e.auditionNext (60, layer);
+            run (e, { M::noteOn (1, 60, (juce::uint8) 64) }, 20);
+            right &= e.getKeyLayerMask (60) == (1u << layer);
+            run (e, { M::noteOff (1, 60) }, 200);
+        }
+        check (right, juce::String ("each cell plays its own layer, dynamics from ") + (source == 0 ? "velocity" : "a mod wheel at zero"));
+        run (e, { M::noteOn (1, 60, (juce::uint8) 127) }, 20);
+        check (e.getKeyLayerMask (60) == (source == 0 ? 16u : 1u), "a played note after it follows the performance again");
+        run (e, { M::allNotesOff (1) }, 200);
+
+        e.setArticulation ((int) Articulation::Legato);
+        run (e, { M::noteOn (1, 64, (juce::uint8) 100) }, 10);
+        e.auditionNext (67, 4);
+        run (e, { M::noteOn (1, 67, (juce::uint8) 100) }, 10);
+        check (e.getKeyLayerMask (64) != 0 && e.getKeyLayerMask (67) == 16u, "a cell never bends a legato line");
+        run (e, { M::noteOff (1, 67) }, 200);
+        check (e.getActiveVoiceCount() == 1 && e.getKeyLayerMask (64) != 0, "and lets go by itself");
+    }
+}
+
 static void testPerformance (std::shared_ptr<SpectralModel> m)
 {
     section ("performance");
@@ -646,6 +744,127 @@ static void renderDemoPhrase (std::shared_ptr<SpectralModel> m, const juce::File
     info ("demo phrase written to " + file.getFullPathName() + " (peak " + juce::String (db (out.getMagnitude (0, total)), 1) + " dB)");
 }
 
+/** What is in a folder: every file's path and contents. */
+static juce::StringArray contentsOf (const juce::File& dir)
+{
+    juce::StringArray all;
+    for (auto& f : dir.findChildFiles (juce::File::findFiles, true))
+    {
+        juce::MemoryBlock b;
+        f.loadFileAsData (b);
+        all.add (f.getRelativePathFrom (dir) + " " + juce::String::toHexString (b.toBase64Encoding().hashCode64()));
+    }
+    all.sort (false);
+    return all;
+}
+
+static void testExportSafety (std::shared_ptr<SpectralModel> m)
+{
+    section ("export: a library already there, a stopped export, Legato");
+    auto inst = build (m, 1, 1, 0.5f, 60, 62);
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ivi-export-safety-test");
+    dir.deleteRecursively();
+    ExportOptions o;
+    o.parentFolder = dir;
+    o.instrumentName = "Cello";
+    o.articulations = { Articulation::Staccato };
+    const auto first = MultisampleExporter::exportSfz (*inst, {}, o);
+    check (first.ok, "first export");
+    dir.getChildFile ("Cello/notes.txt").replaceWithText ("mine");
+    const auto before = contentsOf (dir);
+
+    EngineSettings louder;
+    louder.masterGainDb = -3.0f;
+    int calls = 0;
+    const auto stopped = MultisampleExporter::exportSfz (*inst, louder, o, [&] (float) { return ++calls < 3; });
+    check (! stopped.ok && contentsOf (dir) == before, "a stopped export leaves the library there as it was, and nothing of its own");
+    check (dir.findChildFiles (juce::File::findDirectories, false).size() == 1, "no half-made folder is left");
+
+    const auto second = MultisampleExporter::exportSfz (*inst, louder, o);
+    check (second.ok && second.sfzFile == dir.getChildFile ("Cello_2/Cello.sfz") && second.sfzFile.existsAsFile(), "exporting again makes a second library");
+    bool untouched = true;
+    const auto after = contentsOf (dir);
+    for (auto& line : before) untouched &= after.contains (line);
+    check (untouched, "and the first is untouched");
+
+    o.instrumentName = "Line";
+    o.articulations = { Articulation::Legato };
+    const auto legato = MultisampleExporter::exportSfz (*inst, {}, o);
+    check (! legato.ok && legato.message.contains ("Legato") && ! dir.getChildFile ("Line").exists(), "Legato alone is refused, saying so, not exported as Sustain");
+    o.articulations = { Articulation::Staccato, Articulation::Legato };
+    const auto mixed = MultisampleExporter::exportSfz (*inst, {}, o);
+    check (mixed.ok && mixed.message.contains ("Legato is left out"), "with others it is left out, saying so");
+    dir.deleteRecursively();
+}
+
+static void testExportLoops (std::shared_ptr<SpectralModel> m)
+{
+    section ("export: held notes hold");
+    auto inst = build (m, 3, 1, 0.5f, 36, 108);
+    ExportOptions o;
+    for (auto art : { Articulation::Sustain, Articulation::Marcato, Articulation::Tremolo, Articulation::Swell, Articulation::Fortepiano })
+    {
+        bool looped = true, seamless = true;
+        float widest = 0.0f, drift = 0.0f;
+        for (int key : { 36, 57, 60, 84, 108 })
+        {
+            const auto z = MultisampleExporter::renderForExport (*inst, {}, key, 1, 0, art, o);
+            looped &= z.loopEnd - z.loopStart >= (int) (o.loopSeconds * o.sampleRate) && z.loopEnd < z.audio.getNumSamples();
+            if (! looped) break;
+            const auto* x = z.audio.getReadPointer (0);
+            // the sample before the loop's end is the one before its start, so going back is going on
+            seamless &= std::abs (x[z.loopEnd - 1] - x[z.loopStart - 1]) < 1.0e-6f;
+            // ten seconds held, as a player would: its level, every 0.25 s
+            juce::AudioBuffer<float> held (1, (int) (10.0 * kSr));
+            for (int i = 0, at = 0; i < held.getNumSamples(); ++i)
+            {
+                held.setSample (0, i, x[at]);
+                if (++at == z.loopEnd) at = z.loopStart;
+            }
+            float lo = 1.0e9f, hi = -1.0e9f;
+            for (double s = z.loopStart / kSr; s + 0.25 < 10.0; s += 0.25)
+            {
+                const float level = db (rms (held, s, s + 0.25));
+                lo = std::min (lo, level); hi = std::max (hi, level);
+            }
+            widest = std::max (widest, hi - lo);
+            drift = std::max (drift, std::abs (db (rms (held, 8.0, 9.9)) - db (rms (held, z.loopStart / kSr, z.loopEnd / kSr))));
+        }
+        const auto name = articulationName (art);
+        check (looped, name + " has a loop inside its sample");
+        check (seamless, name + " goes round without a step");
+        check (widest < 4.0f && drift < 1.0f, name + " holds its level for ten seconds (moves " + juce::String (widest, 1) + " dB, drifts " + juce::String (drift, 2) + " dB)");
+    }
+    {
+        EngineSettings slow;
+        slow.attackMs = 2000.0f;
+        const auto z = MultisampleExporter::renderForExport (*inst, slow, 60, 1, 0, Articulation::Sustain, o);
+        check (z.loopStart >= 2.0 * kSr, "a slow attack is over before the loop");
+    }
+    {
+        DemoOptions p;
+        p.plucked = true;
+        p.seconds = 6.0;
+        p.f0 = 110.0;
+        auto plucked = analyseDemo (p);
+        auto pi = build (plucked, 1, 1, 0.0f, 45, 45);
+        const auto z = MultisampleExporter::renderForExport (*pi, {}, 45, 0, 0, Articulation::Sustain, o);
+        check (plucked->decaying && z.loopEnd == 0, "a sound that dies away isn't looped");
+        const auto live = render (*pi, 45, 0, 0, Articulation::Sustain, 30.0f);
+        check (std::abs (z.audio.getNumSamples() - live.getNumSamples()) <= 1 && z.audio.getNumSamples() > (int) (3.0 * kSr),
+               "and rings to its own end (" + juce::String (z.audio.getNumSamples() / kSr, 2) + " s), not cut at 2.5 s");
+    }
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ivi-export-loop-test");
+    dir.deleteRecursively();
+    auto one = build (m, 1, 1, 0.5f, 60, 60);
+    o.parentFolder = dir;
+    const auto r = MultisampleExporter::exportSfz (*one, {}, o);
+    const auto z = MultisampleExporter::renderForExport (*one, {}, 60, 0, 0, Articulation::Sustain, o);
+    check (r.ok && r.sfzFile.loadFileAsString().contains ("loop_mode=loop_continuous loop_start=" + juce::String (z.loopStart)
+                                                          + " loop_end=" + juce::String (z.loopEnd - 1)), "the SFZ says where the loop is");
+    dir.deleteRecursively();
+}
+
 int main()
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);   // show progress at once, even under CI
@@ -672,8 +891,11 @@ int main()
     testRoundRobins (*inst);
     testArticulations (model);
     testEngine (model);
+    testStuckNotesAndAudition (model);
     testPerformance (model);
     testExport (model);
+    testExportSafety (model);
+    testExportLoops (model);
 
     const auto demoPath = juce::SystemStats::getEnvironmentVariable ("IVI_RENDER_DEMO", {});
     if (demoPath.isNotEmpty())

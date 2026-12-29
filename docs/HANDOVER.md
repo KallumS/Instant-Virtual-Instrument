@@ -13,10 +13,11 @@ to ff, round robins, and nine articulations - by spectral resynthesis. I'm a
 musician, not a programmer, so please explain everything in musical terms
 (what I'll hear, which keys, which layer), with numbers you've measured.
 
-Where we are: **version 0.2.0**. 0.1.0 built the engine and the plugin; 0.2.0
+Where we are: **version 0.2.1**. 0.1.0 built the engine and the plugin; 0.2.0
 brought the window into the house style of my other repositories (Good
 Idea's colour scheme and its Apple HIG and writing rules, done in JUCE the way
-Noterator does it). Read `CLAUDE.md` first, then `docs/decisions/` and the
+Noterator does it); 0.2.1 put right what an outside review found
+(`docs/sessions/2026-12-29.md`). Read `CLAUDE.md` first, then `docs/decisions/` and the
 latest `docs/sessions/` log.
 
 Before changing anything: build and run both test suites (`CLAUDE.md`,
