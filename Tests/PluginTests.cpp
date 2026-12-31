@@ -296,6 +296,76 @@ namespace
             proc->editorBeingDeleted (ed);
         });
 
+        // a sample that can't be used leaves the instrument, the sound and the saved project as they were
+        {
+            juce::MemoryBlock before, after;
+            onMessageThread ([&] { proc->getStateInformation (before); });
+            const auto name = proc->getSampleName();
+            const auto silent = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ivi silent take.wav");
+            silent.deleteFile();
+            {
+                std::unique_ptr<juce::OutputStream> stream = silent.createOutputStream();
+                auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+                juce::AudioBuffer<float> nothing (1, 48000);
+                nothing.clear();
+                if (writer != nullptr) writer->writeFromAudioSampleBuffer (nothing, 0, 48000);
+            }
+            juce::MemoryBlock during;
+            onMessageThread ([&] { proc->loadSampleFile (silent); proc->getStateInformation (during); });
+            check (waitFor ([&] { return ! proc->isAnalysing(); }), "a silent sample is analysed and refused");
+            onMessageThread ([&] { proc->getStateInformation (after); });
+            check (proc->getMessage().warning && proc->getMessage().text.contains (name), "it says the sample before is still loaded");
+            check (proc->getSampleName() == name && during == before && after == before, "the project still saves the sample before, during and after");
+            silent.deleteFile();
+
+            // one that can takes over, with Undo back
+            onMessageThread ([&] { proc->loadDemo(); });
+            check (waitFor ([&] { return ! proc->isAnalysing(); }) && proc->getMessage().canUndo, "a good sample takes over, with Undo");
+            onMessageThread ([&] { proc->undo(); });
+            waitFor ([&] { return ! proc->isAnalysing(); });
+            render (*proc, {}, 2);
+        }
+
+        // the window's keyboard and library reach the sound without a lock; the host's notes reach the window
+        {
+            juce::MidiBuffer stop;
+            stop.addEvent (juce::MidiMessage::allSoundOff (1), 0);
+            render (*proc, stop, 20);
+            auto set = [&] (const char* id, float v) { auto* p = proc->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+            onMessageThread ([&] { proc->requestArticulation (0); set (ivi::params::dynSource, 1.0f); });
+            juce::MidiBuffer wheel;
+            wheel.addEvent (juce::MidiMessage::controllerEvent (1, 1, 0), 0);
+            render (*proc, wheel, 100);
+            const int top = proc->currentBuildSettings().numLayers - 1;
+            onMessageThread ([&] { proc->audition (62, top); });
+            render (*proc, {}, 10);
+            check (proc->getEngine().getKeyLayerMask (62) == (1u << top), "the loudest cell plays the loudest layer with the mod wheel down");
+            onMessageThread ([&] { proc->stopAudition (62); });
+            render (*proc, {}, 200);
+            check (proc->getEngine().getActiveVoiceCount() == 0, "and stops when let go");
+
+            juce::MidiBuffer down, up;
+            down.addEvent (juce::MidiMessage::noteOn (3, 65, (juce::uint8) 90), 0);
+            up.addEvent (juce::MidiMessage::noteOff (3, 65), 0);
+            render (*proc, down, 2);
+            onMessageThread ([&] { proc->keyboard.showPlayed(); });
+            check (proc->keyboard.state.isNoteOn (3, 65), "a key the host plays lights on the keyboard");
+            render (*proc, up, 200);
+            onMessageThread ([&] { proc->keyboard.showPlayed(); });
+            check (! proc->keyboard.state.isNoteOn (3, 65) && proc->getEngine().getActiveVoiceCount() == 0, "and goes out, without playing it twice");
+            onMessageThread ([&]
+            {
+                set (ivi::params::dynSource, 0.0f);
+                proc->requestArticulation (1);
+            });
+            render (*proc, {}, 1);
+            bool refused = false;
+            onMessageThread ([&] { refused = ! proc->canExport (false) && proc->canExport (true); });
+            check (refused && proc->getMessage().text.contains ("Legato"), "exporting Legato alone is refused, saying why");
+            onMessageThread ([&] { proc->requestArticulation (0); });
+            render (*proc, {}, 1);
+        }
+
         // structural change triggers a rebuild while playing
         onMessageThread ([&]
         {

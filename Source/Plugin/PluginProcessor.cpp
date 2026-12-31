@@ -110,7 +110,7 @@ BuildSettings IVIProcessor::currentBuildSettings() const
 void IVIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-    keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);
+    const auto& played = keyboard.addClicks (midi, buffer.getNumSamples());
 
     engine.setSettings (currentEngineSettings());
 
@@ -124,7 +124,7 @@ void IVIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     if (requested >= 0)
         engine.setArticulation (requested);
 
-    engine.process (buffer, midi);
+    engine.process (buffer, played);
 }
 
 void IVIProcessor::requestArticulation (int index)
@@ -132,6 +132,18 @@ void IVIProcessor::requestArticulation (int index)
     pendingArticulation = index;
     if (auto* p = apvts.getParameter (params::articulation))
         p->setValueNotifyingHost (p->convertTo0to1 ((float) index));
+}
+
+void IVIProcessor::audition (int key, int layer)
+{
+    engine.auditionNext (key, layer);
+    const int layers = currentBuildSettings().numLayers;
+    keyboard.state.noteOn (1, key, juce::jlimit (0.01f, 1.0f, ((float) layer + 0.5f) / (float) layers));
+}
+
+void IVIProcessor::stopAudition (int key)
+{
+    keyboard.state.noteOff (1, key, 0.0f);
 }
 
 // ---------------------------------------------------------------------------- sample loading
@@ -179,18 +191,7 @@ void IVIProcessor::setSourceAudio (juce::AudioBuffer<float> mono, double sampleR
 {
     {
         std::lock_guard<std::mutex> lock (modelMutex);
-        offerUndoAfterAnalysis = false;
-        if (keepForUndo && sourceAudio.getNumSamples() > 0)
-        {
-            undoAudio = std::move (sourceAudio);
-            undoRate = sourceRate;
-            undoName = sampleName;
-            undoKind = UndoKind::sample;
-            offerUndoAfterAnalysis = true;
-        }
-        sourceAudio = std::move (mono);
-        sourceRate = sampleRate;
-        sampleName = name;
+        candidate = Candidate { std::move (mono), sampleRate, name, keepForUndo };
     }
     startAnalysis();
 }
@@ -261,11 +262,12 @@ void IVIProcessor::startAnalysis()
     juce::String name;
     {
         std::lock_guard<std::mutex> lock (modelMutex);
-        if (sourceAudio.getNumSamples() == 0)
+        const auto& from = candidate ? candidate->audio : sourceAudio;
+        if (from.getNumSamples() == 0)
             return;
-        audio.makeCopyOf (sourceAudio);
-        rate = sourceRate;
-        name = sampleName;
+        audio.makeCopyOf (from);
+        rate = candidate ? candidate->rate : sourceRate;
+        name = candidate ? candidate->name : sampleName;
     }
 
     AnalysisOptions opt;
@@ -297,12 +299,36 @@ void IVIProcessor::startAnalysis()
             analysing = false;
             if (result == nullptr)
             {
-                say (params::str ("“") + name + params::str ("” is silent or too short to analyse. Choose a longer sample."), true);
+                // what was loaded before stays, in the sound and in the project
+                juce::String kept;
+                {
+                    std::lock_guard<std::mutex> lock (modelMutex);
+                    if (candidate && model != nullptr)
+                        kept = params::str (" “") + sampleName + params::str ("” is still loaded.");
+                    candidate.reset();
+                }
+                say (params::str ("“") + name + params::str ("” is silent or too short to analyse. Choose a longer sample.") + kept, true);
                 return;
             }
+            bool canUndo = false;
             {
                 std::lock_guard<std::mutex> lock (modelMutex);
                 model = result;
+                if (candidate)
+                {
+                    if (candidate->keepForUndo && sourceAudio.getNumSamples() > 0)
+                    {
+                        undoAudio = std::move (sourceAudio);
+                        undoRate = sourceRate;
+                        undoName = sampleName;
+                        undoKind = UndoKind::sample;
+                        canUndo = true;
+                    }
+                    sourceAudio = std::move (candidate->audio);
+                    sourceRate = candidate->rate;
+                    sampleName = candidate->name;
+                    candidate.reset();
+                }
             }
             rebuildInstrument();
             const auto& m = *result;
@@ -318,12 +344,6 @@ void IVIProcessor::startAnalysis()
               << bs.numRoundRobins << " round robins.";
             if (! m.pitched)
                 s << params::str (" If it should have a pitch, set Root note.");
-            bool canUndo;
-            {
-                std::lock_guard<std::mutex> lock (modelMutex);
-                canUndo = offerUndoAfterAnalysis && undoKind == UndoKind::sample;
-                offerUndoAfterAnalysis = false;
-            }
             say (s, false, canUndo);
             sendChangeMessage();
         });
@@ -384,10 +404,18 @@ void IVIProcessor::timerCallback()
 
 // ---------------------------------------------------------------------------- export
 
+bool IVIProcessor::canExport (bool allArticulations)
+{
+    if (allArticulations || MultisampleExporter::canExport ((Articulation) engine.getArticulation()))
+        return true;
+    say (MultisampleExporter::legatoRefusal(), true);
+    return false;
+}
+
 void IVIProcessor::startExport (const juce::File& folder, bool allArticulations)
 {
     auto m = getModel();
-    if (m == nullptr || exporting.load())
+    if (m == nullptr || exporting.load() || ! canExport (allArticulations))
         return;
 
     std::shared_ptr<Instrument> inst = buildInstrument (m, currentBuildSettings());
@@ -500,14 +528,19 @@ void IVIProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     if (audio.getNumSamples() > 0)
     {
-        auto apply = [this, audio = std::move (audio), rate, name]() mutable
         {
-            setSourceAudio (std::move (audio), rate, name, false);
-        };
+            // the project's own sample: the source at once, so saving again before it's analysed keeps it
+            std::lock_guard<std::mutex> lock (modelMutex);
+            sourceAudio = std::move (audio);
+            sourceRate = rate;
+            sampleName = name;
+            candidate.reset();
+        }
+        auto apply = [this] { startAnalysis(); };
         if (juce::MessageManager::getInstance()->isThisTheMessageThread())
             apply();
         else
-            juce::MessageManager::callAsync ([aliveFlag = alive, apply = std::move (apply)]() mutable
+            juce::MessageManager::callAsync ([aliveFlag = alive, apply]
             {
                 if (aliveFlag->load()) apply();
             });

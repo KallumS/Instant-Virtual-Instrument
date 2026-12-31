@@ -155,7 +155,16 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
 
     keyDown[note] = true;
     sustained[note] = false;
-    const auto art = (Articulation) articulation;
+    auto art = (Articulation) articulation;
+
+    // a cell clicked in the library: that layer, as a note of its own
+    int forcedLayer = -1;
+    if (int asked = audition.load(); asked >= 0 && (asked >> 8) == note && audition.compare_exchange_strong (asked, -1))
+    {
+        forcedLayer = std::min (asked & 0xff, current->settings.numLayers - 1);
+        if (art == Articulation::Legato)
+            art = Articulation::Sustain;
+    }
 
     if (art == Articulation::Legato)
     {
@@ -175,12 +184,14 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
 
     const bool useWheel = settings.dynamicsSource == 1 && isLong (art);
     const float x = useWheel ? modWheel : velocity;
-    const int layer = current->layerForDynamic (x);
+    const int layer = forcedLayer >= 0 ? forcedLayer : current->layerForDynamic (x);
 
     ResynthVoice::StartParams p;
     p.instrument = current;
     p.note = note;
     p.velocity = velocity;
+    if (forcedLayer >= 0)   // a single layer plays at the source's own dynamic, as when exported
+        p.velocity = p.forcedDynamic = current->settings.numLayers <= 1 ? settings.sourceDynamic : current->layerCentre (forcedLayer);
     p.roundRobin = nextRoundRobin (note, layer);
     p.articulation = art;
     p.age = ++ageCounter;
@@ -207,7 +218,9 @@ void SynthEngine::releaseNote (int note) noexcept
 
 void SynthEngine::noteOff (int note) noexcept
 {
-    if (settings.keyswitchesEnabled && note >= settings.keyswitchBase && note < settings.keyswitchBase + kNumArticulations)
+    // a key that began as a note ends as one, even if the keyswitches have moved onto it since
+    if (! keyDown[note] && settings.keyswitchesEnabled
+        && note >= settings.keyswitchBase && note < settings.keyswitchBase + kNumArticulations)
         return;
 
     keyDown[note] = false;

@@ -449,14 +449,14 @@ void ZoneMapView::press (Hit h)
         return;
     releaseAudition();
     auditioning = h.key;
-    processor.keyboardState.noteOn (1, h.key, juce::jlimit (0.01f, 1.0f, ((float) h.layer + 0.5f) / (float) bs.numLayers));
+    processor.audition (h.key, h.layer);
 }
 
 void ZoneMapView::releaseAudition()
 {
     stopTimer();
     if (auditioning >= 0)
-        processor.keyboardState.noteOff (1, auditioning, 0.0f);
+        processor.stopAudition (auditioning);
     auditioning = -1;
 }
 

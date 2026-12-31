@@ -5,9 +5,11 @@
 #include "Core/SynthEngine.h"
 #include "Core/SpectralAnalyzer.h"
 #include "Core/MultisampleExporter.h"
+#include "KeyboardBridge.h"
 #include "Parameters.h"
 #include <atomic>
 #include <mutex>
+#include <optional>
 
 class IVIProcessor : public juce::AudioProcessor,
                      public juce::ChangeBroadcaster,
@@ -60,12 +62,17 @@ public:
     void dismissMessage();
     Message getMessage() const;
     void requestArticulation (int index);
+    /** Plays one cell of the library, that layer whatever the mod wheel says, until stopAudition. */
+    void audition (int key, int layer);
+    void stopAudition (int key);
 
     std::shared_ptr<const ivi::SpectralModel> getModel() const;
     juce::String getSampleName() const;
     bool isAnalysing() const noexcept { return analysing.load(); }
     float getAnalysisProgress() const noexcept { return analysisProgress.load(); }
 
+    /** False, having said why, when the chosen articulation can't be exported. */
+    bool canExport (bool allArticulations);
     void startExport (const juce::File& folder, bool allArticulations);
     void cancelExport() { exportCancel = true; }
     bool isExporting() const noexcept { return exporting.load(); }
@@ -76,7 +83,7 @@ public:
     const ivi::SynthEngine& getEngine() const noexcept { return engine; }
 
     juce::AudioProcessorValueTreeState apvts;
-    juce::MidiKeyboardState keyboardState;
+    KeyboardBridge keyboard;
 
     static const juce::StringArray& structuralParams();
 
@@ -97,6 +104,15 @@ private:
     juce::AudioBuffer<float> sourceAudio;
     double sourceRate = 44100.0;
     juce::String sampleName;
+    // a sample being tried: it becomes the source only once it has been analysed
+    struct Candidate
+    {
+        juce::AudioBuffer<float> audio;
+        double rate = 44100.0;
+        juce::String name;
+        bool keepForUndo = false;
+    };
+    std::optional<Candidate> candidate;
     std::shared_ptr<const ivi::SpectralModel> model;
 
     juce::ThreadPool workers { 1 };
@@ -119,7 +135,6 @@ private:
     double undoRate = 44100.0;
     juce::String undoName;
     int undoSeed = 1;
-    bool offerUndoAfterAnalysis = false;
 
     std::atomic<int> pendingArticulation { -1 };
     int lastArticulationParam = -1;
